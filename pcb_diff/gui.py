@@ -52,7 +52,7 @@ def main(self_test_dir=None):
     ttk.Label(panel,text='Layer map (optional)').grid(row=6,column=0,sticky='w',padx=(0,12),pady=5)
     ttk.Entry(panel,textvariable=fields['map']).grid(row=6,column=1,sticky='ew')
     ttk.Button(panel,text='Choose…',command=choose_map).grid(row=6,column=2,columnspan=2,sticky='ew',padx=(5,0))
-    ttk.Label(panel,text='Added copper is green; removed copper is red. Exact and edge-tolerant images are saved.').grid(row=7,column=0,columnspan=4,sticky='w',pady=12)
+    ttk.Label(panel,text='Hover and click regions in the report to view Before / Difference / After.').grid(row=7,column=0,columnspan=4,sticky='w',pady=12)
     log = tk.Text(panel,height=9,state='disabled',wrap='word')
     log.grid(row=8,column=0,columnspan=4,sticky='nsew')
     panel.rowconfigure(8,weight=1)

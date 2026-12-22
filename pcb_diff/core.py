@@ -19,6 +19,7 @@ from gerbonara import GerberFile
 from resvg_py import svg_to_bytes
 from . import __version__
 from .layers import extract, pair_layers
+from .report import write_report
 
 DEFAULT_PALETTE = {'background':'#0f1621','unchanged':'#707c8f','added':'#23e89a','removed':'#ff4a66','text':'#e6ecf5'}
 
@@ -48,7 +49,7 @@ class Options:
     margin_mm: float = .5
     region_gap_mm: float = .35
     crop_padding_mm: float = .35
-    max_crops: int = 12
+    max_crops: int | None = None
     overview_columns: int = 2
     preview_width: int = 1100
     max_megapixels: float = 60
@@ -68,7 +69,7 @@ def validate(options):
             raise ValueError(name + ' must be nonnegative and finite.')
     if not 1 <= options.threshold <= 255:
         raise ValueError('Threshold must be between 1 and 255.')
-    if options.max_crops < 0 or options.overview_columns < 1 or options.preview_width < 200:
+    if (options.max_crops is not None and (not isinstance(options.max_crops,int) or options.max_crops < 0)) or options.overview_columns < 1 or options.preview_width < 200:
         raise ValueError('Crops must be nonnegative, columns positive and preview width at least 200.')
     if len(options.new_offset_mm)!=2 or not all(math.isfinite(x) for x in options.new_offset_mm):
         raise ValueError('Offset must contain two finite millimetre values.')
@@ -147,6 +148,33 @@ def fitted_text(draw, xy, text, max_width, chosen_font, fill):
         text = text[:-2] + '…'
     draw.text(xy,text,font=chosen_font,fill=fill)
 
+def crop_triptych(old, new, added, removed, options):
+    """Show matching source crops around a tolerance-filtered difference panel."""
+    empty = np.zeros_like(old)
+    panels = [color_image(old,old,empty,empty,options.palette),
+              color_image(old,new,added,removed,options.palette),
+              color_image(new,new,empty,empty,options.palette)]
+    width,height = panels[0].size
+    scale = min(3,max(1,320/max(width,height)))
+    display_width,display_height = round(width*scale),round(height*scale)
+    panel_width = max(240,display_width)
+    inset,gutter,header,footer = 12,16,58,36
+    card_width = panel_width+2*inset
+    image = Image.new('RGB',(3*card_width+2*gutter,header+display_height+inset+footer),options.palette['background'])
+    draw = ImageDraw.Draw(image)
+    for column,(label,panel) in enumerate(zip(('Before','Difference','After'),panels)):
+        left = column*(card_width+gutter)
+        draw.text((left+inset,8),label,font=font(20),fill=options.palette['text'])
+        if column == 1:
+            fitted_text(draw,(left+inset,32),f'Beyond {options.tolerance_mm:g} mm tolerance',panel_width,font(14),options.palette['text'])
+        image.paste(panel.resize((display_width,display_height),Image.Resampling.NEAREST),
+                    (left+inset+(panel_width-display_width)//2,header))
+        draw.rectangle((left,header-4,left+card_width-1,header+display_height+inset-1),outline=options.palette['unchanged'])
+    fitted_text(draw,(inset,header+display_height+inset+8),
+                'Green = added    Red = removed    Gray = context',image.width-2*inset,font(14),options.palette['text'])
+    return image
+
+
 def save_overview(previews, rows, destination, options, tolerant):
     columns = min(options.overview_columns,len(rows))
     tile_width = options.preview_width + 40
@@ -182,22 +210,6 @@ def save_overview(previews, rows, destination, options, tolerant):
         fitted_text(draw,(x,y+34),f'+{row[prefix+"_added_mm2"]:.3f} / −{row[prefix+"_removed_mm2"]:.3f} mm²',tile_width-40,title_font,options.palette['text'])
         sheet.paste(image,(x,y+80))
     sheet.save(destination)
-
-def write_report(report,folder):
-    options = report['options']
-    palette = options['palette']
-    cards = []
-    for row in report['layers']:
-        slug = row['key']
-        crops = ''.join(f'<figure><figcaption>Region {i}</figcaption><img loading="lazy" src="{slug}-region-{i:02}.png" alt="Changed region {i}"></figure>' for i in range(1,row['exported_crops']+1))
-        cards.append(f'<section id="{slug}"><h2>{html.escape(row["name"])}</h2><p>Exact: +{row["exact_added_mm2"]:.3f} / −{row["exact_removed_mm2"]:.3f} mm². Beyond tolerance: +{row["tolerant_added_mm2"]:.3f} / −{row["tolerant_removed_mm2"]:.3f} mm².</p><div class="links">' + ''.join(f'<a href="{slug}-{suffix}.png">{label}</a>' for suffix,label in [('old','Older'),('new','Newer'),('diff-exact','Exact difference'),('diff-tolerant','Edge-tolerant difference')]) + f'</div><img src="{slug}-diff-exact.png" alt="Exact difference for {html.escape(row["name"])}"><details><summary>{len(row["regions"])} change groups; {row["exported_crops"]} crops</summary><div class="crops">{crops}</div></details></section>')
-    ignored = ''.join(f'<li>{version}: {html.escape(item["file"])} — {html.escape(item["reason"])}</li>' for version,items in report['ignored'].items() for item in items)
-    nav = ''.join(f'<a href="#{r["key"]}">{html.escape(r["name"])}</a>' for r in report['layers'])
-    offset = options['new_offset_mm']
-    content = f'''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PCB artwork diff</title><style>
-body{{font:16px/1.5 system-ui,sans-serif;background:{palette['background']};color:{palette['text']};max-width:1300px;margin:auto;padding:24px}}a{{color:inherit}}nav,.links,.legend{{display:flex;gap:20px;flex-wrap:wrap}}section{{margin:36px 0}}img{{max-width:100%;height:auto}}.crops{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:18px}}figure{{margin:12px 0}}.swatch{{display:inline-block;width:14px;height:14px;margin-right:6px}}summary{{cursor:pointer}}
-</style></head><body><h1>PCB artwork diff</h1><p>Older: {html.escape(report['inputs']['old'])}<br>Newer: {html.escape(report['inputs']['new'])}</p><div class="legend">''' + ''.join(f'<span><i class="swatch" style="background:{palette[key]}"></i>{label}</span>' for key,label in [('added','Added'),('removed','Removed'),('unchanged','Unchanged / context')]) + f'''</div><p>Resolution: {options['dpmm']:g} pixels/mm ({1000/options['dpmm']:g} µm/pixel). Coverage threshold: {options['threshold']}/255. Edge tolerance: {options['tolerance_mm']:g} mm, measured between pixel centres using Euclidean distance. Differences below the raster resolution can be missed. Secondary views show excluded fringe changes as gray context.</p><p>Newer artwork offset: ({offset[0]:g}, {offset[1]:g}) mm. All layers are viewed from above without mirroring; no automatic registration. Areas describe rendered artwork; mask and paste layers show their Gerber exposures. Drill files are excluded and holes are not subtracted. This does not compare electrical connectivity.</p><nav>{nav}</nav><p><a href="overview-exact.png">Exact overview</a> · <a href="overview-tolerant.png">Edge-tolerant overview</a> · <a href="results.json">Detailed results</a></p>{''.join(cards)}<details><summary>Excluded files</summary><ul>{ignored or '<li>No recognized layers excluded</li>'}</ul></details></body></html>'''
-    (folder/'report.html').write_text(content,encoding='utf-8')
 
 def compare(old_source,new_source,output,options=None,progress=print):
     options = options or Options()
@@ -268,11 +280,15 @@ def compare(old_source,new_source,output,options=None,progress=print):
                 'old_artwork_mm2':int(old.sum())/options.dpmm**2,'new_artwork_mm2':int(new.sum())/options.dpmm**2,
                 'exact_added_mm2':int(added.sum())/options.dpmm**2,'exact_removed_mm2':int(removed.sum())/options.dpmm**2,
                 'tolerant_added_mm2':int(ta.sum())/options.dpmm**2,'tolerant_removed_mm2':int(tr.sum())/options.dpmm**2,
-                'regions':regions,'exported_crops':min(options.max_crops,len(regions))}
+                'regions':regions,'exported_crops':len(regions) if options.max_crops is None else min(options.max_crops,len(regions)),
+                'crop_layout':['before','tolerant_difference','after']}
             for i,region in enumerate(regions[:options.max_crops],1):
                 x0,y0,x1,y1 = region['box_pixels']
                 pad = round(options.crop_padding_mm*options.dpmm)
-                exact.crop((max(0,x0-pad),max(0,y0-pad),min(width,x1+pad),min(height,y1+pad))).save(stage/f'{slug}-region-{i:02}.png')
+                box = (max(0,x0-pad),max(0,y0-pad),min(width,x1+pad),min(height,y1+pad))
+                region['crop_box_pixels'] = list(box)
+                crop = np.s_[box[1]:box[3],box[0]:box[2]]
+                crop_triptych(old[crop],new[crop],ta[crop],tr[crop],options).save(stage/f'{slug}-region-{i:02}.png')
             for image,previews in [(exact,exact_previews),(tolerant,tolerant_previews)]:
                 preview = image.copy()
                 preview.thumbnail((options.preview_width,round(options.preview_width*height/width)))

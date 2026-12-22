@@ -1,6 +1,7 @@
 import io
 import json
 import math
+import re
 from pathlib import Path
 import tempfile
 import unittest
@@ -8,8 +9,10 @@ import zipfile
 import numpy as np
 from gerbonara import GerberFile
 from PIL import Image
-from pcb_diff.core import Options,compare,render,tolerant_delta
+from pcb_diff.core import Options,compare,render,tolerant_delta,crop_triptych,validate
+from PIL import ImageColor
 from pcb_diff.layers import classify,discover,extract,pair_layers
+from pcb_diff.report import layer_view_box,write_report
 
 HEADER = '%FSLAX45Y45*%\n%MOMM*%\n%ADD10C,1*%\nD10*\n'
 def gerber(extra=''):
@@ -62,6 +65,24 @@ class LayerMatchingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'Unsafe'): extract(archive,root/'bad')
 
 class RasterTests(unittest.TestCase):
+    def test_triptych_has_before_filtered_difference_after(self):
+        # One adjacent addition is suppressed, while the distant one survives.
+        old=np.zeros((20,20),bool); old[10,10]=True
+        new=old.copy(); new[10,11]=True; new[10,14]=True
+        options=Options(dpmm=50,tolerance_mm=.02)
+        added,removed=tolerant_delta(old,new,1)
+        image=np.asarray(crop_triptych(old,new,added,removed,options))
+        panels=np.array_split(image,3,axis=1)
+        green=np.array(ImageColor.getrgb(options.palette['added']))
+        self.assertFalse(np.any(np.all(panels[0]==green,axis=2)))
+        self.assertFalse(np.any(np.all(panels[2]==green,axis=2)))
+        # Only the distant source pixel is green (a 3x3 enlargement).
+        self.assertEqual(np.count_nonzero(np.all(panels[1]==green,axis=2)),9)
+        gray=np.array(ImageColor.getrgb(options.palette['unchanged']))
+        # Compare artwork alone, excluding identical panel borders and labels.
+        gray_counts=[np.count_nonzero(np.all(panel[58:118]==gray,axis=2)) for panel in panels]
+        self.assertEqual(gray_counts[2]-gray_counts[0],18)
+
     def test_scale_placement_repeat_and_clear_polarity(self):
         layer=GerberFile.from_string(gerber())
         a=render(layer,((0,0),(10,10)),500,500)
@@ -86,6 +107,50 @@ class RasterTests(unittest.TestCase):
         self.assertEqual(a.sum(),2)
 
 class PipelineTests(unittest.TestCase):
+    def test_all_regions_default_and_explicit_crop_limit(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); old=root/'old.gbr'; new=root/'new.gbr'
+            old.write_text(gerber())
+            additions=''.join(f'X{int((5+3*(i%5))*100000)}Y{int((5+3*(i//5))*100000)}D03*\n' for i in range(15))
+            new.write_text(gerber(additions))
+            output=root/'all'
+            report=compare(old,new,output,Options(dpmm=10),progress=lambda _:None)
+            row=report['layers'][0]
+            self.assertIsNone(report['options']['max_crops'])
+            self.assertEqual(len(row['regions']),15)
+            self.assertEqual(row['exported_crops'],15)
+            self.assertEqual(len(list(output.glob('layer-region-*.png'))),15)
+            self.assertEqual(row['crop_layout'],['before','tolerant_difference','after'])
+            # Every tolerance-surviving change pixel must be inside an exported crop.
+            with Image.open(output/'layer-added-tolerant-mask.png') as im:
+                uncovered=np.array(im,dtype=bool)
+            for region in row['regions']:
+                x0,y0,x1,y1=region['crop_box_pixels']
+                uncovered[y0:y1,x0:x1]=False
+            self.assertFalse(uncovered.any())
+            markup=(output/'report.html').read_text(encoding='utf-8')
+            data=json.loads(re.search(r'<script id="report-data" type="application/json">(.*?)</script>',markup,re.S)[1])
+            self.assertEqual(len(data['layers'][0]['regions']),15)
+            self.assertEqual(data['layers'][0]['exported_crops'],15)
+            self.assertIn('id="board"',markup)
+            self.assertIn('id="crop-dialog"',markup)
+            self.assertNotIn('<figure>',markup)
+            self.assertIn('Before, tolerance-filtered Difference, After',markup)
+            limited=compare(old,new,root/'limited',Options(dpmm=10,max_crops=2),progress=lambda _:None)
+            self.assertEqual(limited['layers'][0]['exported_crops'],2)
+            self.assertEqual(len(limited['layers'][0]['regions']),15)
+            self.assertEqual(len(list((root/'limited').glob('layer-region-*.png'))),2)
+            limited_markup=(root/'limited'/'report.html').read_text(encoding='utf-8')
+            limited_data=json.loads(re.search(r'<script id="report-data" type="application/json">(.*?)</script>',limited_markup,re.S)[1])
+            self.assertEqual(limited_data['layers'][0]['exported_crops'],2)
+            self.assertIn('excluded by the explicit crop limit',limited_markup)
+
+    def test_optional_crop_limit_validation(self):
+        for limit in (None,0,1,100):
+            validate(Options(max_crops=limit))
+        for limit in (-1,1.5):
+            with self.assertRaises(ValueError): validate(Options(max_crops=limit))
+
     def test_single_files_outputs_area_report_and_no_clobber(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td); a=root/'a.gbr'; b=root/'b.gbr'
@@ -131,5 +196,32 @@ class PipelineTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'above'):
                 compare(a,a,output,Options(max_megapixels=.0001),progress=lambda _:None)
             self.assertFalse(output.exists())
+
+class ReportTests(unittest.TestCase):
+    def test_fitted_view_keeps_every_region_and_document_canvas(self):
+        report={'canvas_pixels':[1000,500],'bounds_mm':[[0,0],[100,50]],'options':{'dpmm':10},
+                'outline_bounds_mm':{'old':[[0,0],[50,40]],'new':[[0,0],[50,40]]}}
+        row={'kind':'copper','regions':[{'box_pixels':[600,200,650,240]}]}
+        x,y,w,h=layer_view_box(report,row)
+        self.assertLessEqual(x,600);self.assertLessEqual(y,200)
+        self.assertGreaterEqual(x+w,650);self.assertGreaterEqual(y+h,240)
+        self.assertLess(w,1000)
+        self.assertEqual(layer_view_box(report,dict(row,kind='document')),[0,0,1000,500])
+
+    def test_report_safely_embeds_metadata_and_regions(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td); source=root/'board.gbr'; source.write_text(gerber())
+            report=compare(source,source,root/'output',Options(dpmm=10),progress=lambda _:None)
+            malicious='Layer </script><script>alert(1)</script>'
+            report['layers'][0]['name']=malicious
+            report['inputs']['old']='<unsafe>&input'
+            write_report(report,root/'output')
+            markup=(root/'output'/'report.html').read_text(encoding='utf-8')
+            self.assertNotIn(malicious,markup)
+            self.assertNotIn('<unsafe>',markup)
+            self.assertEqual(markup.count('</script>'),2)
+            data=json.loads(re.search(r'<script id="report-data" type="application/json">(.*?)</script>',markup,re.S)[1])
+            self.assertEqual(data['layers'][0]['name'],malicious)
+            self.assertEqual(data['layers'][0]['regions'],[])
 
 if __name__=='__main__': unittest.main()

@@ -99,28 +99,42 @@ Green and red regions appear on all four layers in this example.
 
 ### Inspect a changed region
 
-In the HTML report, expand the **change groups** section under a layer to see its
-largest detected regions. The crop below is from SCV2 bottom copper. Nearby red
+In the HTML report, select a layer and hover over its numbered change regions.
+Click a region to open its crop. Each crop is one row with **Before | Difference | After** at
+matching coordinates and scale. The crop below is from SCV2 top copper. Nearby red
 and green paths show the old and new artwork around a routing edit; the exact
-difference stays visible inside the crop.
+difference identifies routing edits.
 
-![Enlarged SCV2 bottom-copper region showing removed red paths and added green paths](docs/images/scv2-routing-detail.png)
+![SCV2 top-copper region showing Before, tolerance-filtered Difference, and After](docs/images/scv2-routing-detail.png)
 
-Crops are selected from differences that survive the edge tolerance, then show
-the exact colored subtraction inside each crop. The default exports up to twelve
-crops per layer; every detected region is recorded in `results.json`.
+Crops cover every change group that survives the edge tolerance by default.
+The middle panel highlights only those tolerance-surviving differences, with
+excluded fringes shown as gray context. Before and After show the corresponding
+source artwork. Small crops are enlarged with nearest-neighbor scaling to keep
+their pixels visible; all three panels use the same scale. Full-layer exact
+overlays retain all pixel differences. Every detected region is recorded in
+`results.json`. Use `--max-crops N` only when you explicitly want to limit the
+export to the N largest groups per layer; `--max-crops 0` disables crop images.
 
 ## Read the results
 
-1. Open **report.html** and select a layer using the links near the top.
-2. Inspect **Exact difference** first. Green is newer-only artwork, red is
-   older-only artwork, and gray is common artwork. The `+` and `-` values estimate
-   added and removed area in mm².
-3. Compare **Edge-tolerant difference** when you see thin fringes around otherwise
-   matching edges. It suppresses changes within the selected physical distance
-   of artwork in the opposite version. Gray here can include excluded changes.
-4. Use **Older** and **Newer** to open the binary source renders, or expand the
-   region crops for detail. Open an image directly to view it at full resolution.
+1. Open **report.html** and choose a **Layer**. The board viewer fits physical
+   layers to the board outline while preserving every region's coordinates.
+2. Crop numbers appear beside each highlighted region and match the crop PNG
+   serial numbers. Hover over a region to highlight it. Click its box or number to open **Before | Difference |
+   After**. Only one crop is displayed at a time. Use **Previous** / **Next** or
+   the left/right arrow keys to inspect neighboring groups. Press **Escape** to close.
+3. Every detected group is also available in **Choose crop…**. Region targets
+   support keyboard focus and Enter/Space. Explicitly limited crops show a clear
+   unavailable message; no detected groups are silently dropped from the map.
+4. Switch **View** between the tolerance-filtered overlay and exact differences.
+   Green is added artwork, red is removed artwork, and gray is context. The `+`
+   and `-` values estimate added and removed area in mm². Region boxes always
+   identify tolerance-surviving groups, even in the exact view.
+5. Open the full-size crop, source renders, or all-layer overview using their
+   links. The report works directly from local files without an internet connection.
+   Source files, area totals and export links are tucked under **Details**;
+   crop coordinates and area measurements are under **Details** in the crop dialog.
 
 The default 0.02 mm tolerance is one pixel at 50 pixels/mm. It can hide real edits
 near an existing edge, so always retain the exact comparison. Increasing resolution
@@ -129,8 +143,9 @@ added/removed area values are raster estimates, not an electrical correctness ch
 
 ### Save a report as a PDF
 
-Open `report.html` in a browser, expand the region sections you want included,
-then use **Print** and **Save as PDF**. Enable **Background graphics** to preserve
+Open the desired layer or full-size crop in a browser, then use **Print** and
+**Save as PDF**. Printing the interactive report captures the currently selected
+layer rather than every crop. Enable **Background graphics** to preserve
 the report's dark background and color legend. Browser header/footer settings
 control whether the document prints its date, URL and page numbers.
 PDF creation uses the browser's print function; the app directly generates PNG,
@@ -193,8 +208,10 @@ comparison succeeds, so completed results cannot be mixed with partial results.
 - `<layer>-diff-exact.png`, `<layer>-diff-tolerant.png`: full-resolution highlighted differences.
 - `<layer>-added-mask.png`, `<layer>-removed-mask.png`: exact subtraction masks.
 - `<layer>-added-tolerant-mask.png`, `<layer>-removed-tolerant-mask.png`: secondary masks.
-- `<layer>-region-01.png`, etc.: full-resolution crops of the largest change groups.
-- `report.html`: locally browsable report linking the images.
+- `<layer>-region-01.png`, etc.: Before / tolerance-filtered Difference / After
+  panels for every change group, unless an explicit crop limit was supplied.
+- `report.html`: offline interactive board viewer, hover highlights, and clickable
+  change regions opening a Before / Difference / After crop dialog.
 - `results.json`: input file hashes, settings, layer mapping, exclusions, physical
   bounds, area estimates and all detected change regions. Schema version is 1.
 
@@ -250,7 +267,7 @@ regardless of filename; choose the corresponding layers yourself in that mode.
 | `--margin-mm` | `0.5` | Shared canvas margin |
 | `--region-gap-mm` | `0.35` | Grouping radius for crops; never changes difference masks |
 | `--crop-padding-mm` | `0.35` | Padding around each crop |
-| `--max-crops` | `12` | Largest crops exported per layer; all regions remain in JSON |
+| `--max-crops` | All | Optional crop limit per layer; 0 disables crops; all regions remain in JSON |
 | `--overview-columns` | `2` | Overview layout; independent of layer count |
 | `--preview-width` | `1100` | Width limit of each overview layer image |
 | `--palette` | provided palette | JSON colors; see `examples/palette.json` |
@@ -270,7 +287,7 @@ regardless of filename; choose the corresponding layers yourself in that mode.
 | Green/red/gray/dark palette | `--palette` file |
 | 128 coverage threshold | `--threshold` |
 | 0.5 mm canvas margin | `--margin-mm` |
-| 0.35 mm grouping/padding; 12 crops | Independent configurable options |
+| 0.35 mm grouping/padding; all crops | Independent configurable options; optional crop limit |
 | Two-column, four-layer overview wording | Arbitrary layer count and configurable columns/preview size |
 | One-pixel square tolerance | Physical Euclidean tolerance, or explicit pixel tolerance |
 | Archives/folders only | Also accepts two individual Gerber files |

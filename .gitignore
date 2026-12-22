@@ -10,3 +10,7 @@ release-assets/
 *.egg-info/
 .pytest_cache/
 *.log
+.build-cache/
+.build-deps/
+.pyinstaller-cache/
+validation-output/

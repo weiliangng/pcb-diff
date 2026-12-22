@@ -24,7 +24,7 @@ def main(argv=None):
     parser.add_argument('--margin-mm',type=float,default=.5)
     parser.add_argument('--region-gap-mm',type=float,default=.35,help='Grouping radius; does not change the subtraction masks')
     parser.add_argument('--crop-padding-mm',type=float,default=.35)
-    parser.add_argument('--max-crops',type=int,default=12)
+    parser.add_argument('--max-crops',type=int,default=None,help='Optional crop limit per layer; default all change groups, 0 disables crops')
     parser.add_argument('--overview-columns',type=int,default=2)
     parser.add_argument('--preview-width',type=int,default=1100)
     parser.add_argument('--max-megapixels',type=float,default=60,help='Limit each raster canvas to this size; default 60 MP')
